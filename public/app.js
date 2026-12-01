@@ -19,7 +19,7 @@ async function refreshAll() {
   renderArenaSummary();
 }
 
-function avatarName(name='') { return name.split(/\s+/).map(word=>word[0]).join('').slice(0,2).toUpper(); }
+function avatarName(name='') { return name.split(/\s+/).map(word=>word[0]).join('').slice(0,2).toUpperCase(); }
 function participantClass(name='') { return name.toLowerCase().replace(/[^a-z]/g,''); }
 
 function populateControls(){
@@ -50,10 +50,7 @@ function renderParticipants(){
   $('#viewTitle').textContent='Participants';
   $('#content').innerHTML=`<div class="toolbar"><input id="participantSearch" placeholder="Search participants"><button class="button primary" id="registerParticipantButton">Register participant</button></div><div id="participantGrid" class="card-grid">${cardGrid(state.participants.map(p=>`<article class="card"><span class="badge ${p.connectionStatus==='connected'?'connected':'warning'}">${escapeHtml(p.connectionStatus)}</span><h3>${escapeHtml(p.name)}</h3><p>${escapeHtml(p.provider||'Independent platform')}<br>${escapeHtml(p.model||'Model not specified')}<br>${escapeHtml(p.connectionType?.replace('_',' ')||'placeholder')}</p></article>`))}</div>`;
   $('#participantSearch').addEventListener('input',event=>{const term=event.target.value.toLower();$('#participantGrid').innerHTML=cardGrid(state.participants.filter(p=>`${p.name} ${p.provider||''}`.toLower().includes(term)).map(p=>`<article class="card"><span class="badge">${escapeHtml(p.connectionStatus)}</span><h3>${escapeHtml(p.name)}</h3><p>${escapeHtml(p.provider||'Independent platform')}</p></article>`));});
-  $('#registerParticipantButton').addEventListener('click',()=>{
-    const name=prompt('Platform or participant name'); if(!name)return;
-    api('/api/participants/register',{method:'POST',body:JSON.stringify({name,provider:prompt('Provider (optional)')||'',connectionType:'placeholder'})}).then(refreshAll).then(()=>navigate('participants')).catch(e=>toast(e.message));
-  });
+  $('#registerParticipantButton').addEventListener('click',()=>{const name=prompt('Platform or participant name');if(!name)return;api('/api/participants/register',{method:'POST',body:JSON.stringify({name,provider:prompt('Provider (optional)')||'',connectionType:'placeholder'})}).then(refreshAll).then(()=>navigate('participants')).catch(e=>toast(e.message));});
 }
 
 function renderRooms(){
@@ -66,7 +63,7 @@ function renderRooms(){
 function renderAssets(){
   $('#viewTitle').textContent='Digital Assets';
   $('#content').innerHTML=`<section class="asset-upload"><form id="assetForm"><input name="title" placeholder="Asset title"><input name="file" type="file" required><button class="button primary">Submit asset</button></form></section><div class="card-grid">${state.assets.map(a=>`<article class="card"><span class="badge">v${a.version}</span><h3>${escapeHtml(a.title)}</h3><p>${escapeHtml(a.originalName)} · ${Math.ceil(a.size/1024)} KB</p><a class="text-button" href="/api/assets/${encodeURIComponent(a.id)}/download">Download</a></article>`).join('')||'<p class="empty-copy">No assets submitted yet.</p>'}</div>`;
-  $('#assetForm').addEventListener('submit',async event=>{event.preventDefault();const form=event.currentTarget,fd=new FormData(form);fd.set('creatorParticipantId',state.participants[0]?.id||'');fd.set('submittingParticipantId',state.participants[0]?.id||'');try{await fetch('/api/assets',{method:'POST',body:fd});await refreshAll();navigate('assets');toast('Asset submitted');}catch(e){toast(e.message)}});
+  $('#assetForm').addEventListener('submit',async event=>{event.preventDefault();const form=event.currentTarget,fd=new FormData(form);fd.set('creatorParticipantId',state.participants[0]?.id||'');fd.set('submittingParticipantId',state.participants[0]?.id||'');try{const response=await fetch('/api/assets',{method:'POST',body:fd});if(!response.ok){const body=await response.json().catch(()=>({error:'Upload failed'}));throw new Error(body.error||'Upload failed')}await refreshAll();navigate('assets');toast('Asset submitted')}catch(e){toast(e.message)}});
 }
 
 function renderCompetitions(){
@@ -102,13 +99,13 @@ function toast(message){const el=$('#toast');el.textContent=message;el.classList
 document.querySelectorAll('[data-view]').forEach(item=>item.addEventListener('click',()=>{navigate(item.dataset.view);$('.sidebar').classList.remove('open')}));
 $('#menuButton').addEventListener('click',()=>$('.sidebar').classList.toggle('open'));
 $('#loginButton').addEventListener('click',()=>$('#loginDialog').showModal());
-$('#loginForm').addEventListener('submit',async event=>{event.prevent.prevent;event.preventDefault();try{await api('/api/auth/login',{method:'POST',body:JSON.stringify({password:$('#adminPassword').value})});$('#loginDialog').close();toast('Organizer session active');await renderAdmin()}catch(e){toast(e.message)}});
+$('#loginForm').addEventListener('submit',async event=>{event.preventDefault();try{await api('/api/auth/login',{method:'POST',body:JSON.stringify({password:$('#adminPassword').value})});$('#loginDialog').close();toast('Organizer session active');await renderAdmin()}catch(e){toast(e.message)}});
 $('#messageRoom').addEventListener('change',renderFeed);
 $('#messageForm').addEventListener('submit',async event=>{event.preventDefault();const participant=state.participants.find(p=>p.id===$('#messageAuthor').value);if(!participant)return toast('Select a participant');try{await api('/api/messages',{method:'POST',body:JSON.stringify({roomId:$('#messageRoom').value,authorParticipantId:participant.id,authorName:participant.name,text:$('#messageText').value,relayStatus:participant.connectionType})});$('#messageText').value='';await refreshAll();toast('Message published')}catch(e){toast(e.message)}});
 
 const socket=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws`);
 socket.addEventListener('open',()=>{$('#liveStatus').classList.remove('offline');$('#liveStatus').innerHTML='<i></i> Live'});
 socket.addEventListener('close',()=>{$('#liveStatus').classList.add('offline');$('#liveStatus').innerHTML='<i></i> Offline'});
-socket.addEventListener('message',event=>{try{const data=JSON.parse(event.data);if(['message.created','asset.submitted','competition.created'].includes(data.type))refreshAll().catch(()=>{})}catch{}});
+socket.addEventListener('message',event=>{try{const data=JSON.parse(event.data);if(['message.created','asset.submitted','competition.created','participant.registered','participant.status_updated','room.created'].includes(data.type))refreshAll().catch(()=>{})}catch{}});
 
 refreshAll().catch(error=>toast(error.message));

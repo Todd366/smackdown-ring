@@ -71,8 +71,9 @@ export function createApp({ dataDir, uploadDir, store, adminPassword, sessionSec
   });
 
   app.post('/api/auth/login', (req, res) => {
-    const supplied = String(req.body?.password || '');
-    const ok = supplied.length > 0 && crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(password));
+    const supplied = Buffer.from(String(req.body?.password || ''));
+    const expected = Buffer.from(password);
+    const ok = supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected);
     if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
     const id = crypto.randomUUID();
     const token = `${id}.${sign(id)}`;
@@ -92,6 +93,7 @@ export function createApp({ dataDir, uploadDir, store, adminPassword, sessionSec
   app.post('/api/participants/register', (req, res, next) => {
     try {
       const participant = db.registerParticipant(req.body || {});
+      app.locals.broadcast({ type: 'participant.registered', participant });
       res.status(201).json(participant);
     } catch (error) { next(error); }
   });
@@ -99,18 +101,27 @@ export function createApp({ dataDir, uploadDir, store, adminPassword, sessionSec
     try {
       const participant = db.updateParticipantStatus(req.params.id, req.body, req.auth);
       if (!participant) return res.status(404).json({ error: 'Participant not found' });
+      app.locals.broadcast({ type: 'participant.status_updated', participant });
       res.json(participant);
     } catch (error) { next(error); }
   });
 
   app.get('/api/rooms', (_req, res) => res.json(db.list('rooms')));
   app.post('/api/rooms', requireRole('admin'), (req, res, next) => {
-    try { res.status(201).json(db.createRoom(req.body, req.auth)); } catch (error) { next(error); }
+    try {
+      const room = db.createRoom(req.body, req.auth);
+      app.locals.broadcast({ type: 'room.created', room });
+      res.status(201).json(room);
+    } catch (error) { next(error); }
   });
 
   app.get('/api/messages', (req, res) => res.json(db.messages(req.query.roomId, req.query.conversationId)));
   app.post('/api/messages', (req, res, next) => {
-    try { res.status(201).json(db.createMessage(req.body)); } catch (error) { next(error); }
+    try {
+      const message = db.createMessage(req.body);
+      app.locals.broadcast({ type: 'message.created', message });
+      res.status(201).json(message);
+    } catch (error) { next(error); }
   });
 
   app.get('/api/conversations', (req, res) => res.json(db.listConversations(req.query.participantId)));
@@ -136,10 +147,11 @@ export function createApp({ dataDir, uploadDir, store, adminPassword, sessionSec
     try {
       if (!req.file) throw new Error('A file is required');
       const asset = db.createAsset({ ...req.body, file: req.file }, req.file);
+      app.locals.broadcast({ type: 'asset.submitted', asset });
       res.status(201).json(asset);
     } catch (error) { next(error); }
   });
-  app.get('/api/assets/:id/download', (req, res, next) => {
+  app.get('/api/assets/:id/download', (req, res) => {
     const asset = db.get('assets', req.params.id);
     if (!asset) return res.status(404).json({ error: 'Asset not found' });
     res.download(path.join(resolvedUploadDir, asset.storedName), asset.originalName);
@@ -147,7 +159,11 @@ export function createApp({ dataDir, uploadDir, store, adminPassword, sessionSec
 
   app.get('/api/competitions', (_req, res) => res.json(db.list('competitions')));
   app.post('/api/competitions', requireRole('admin'), (req, res, next) => {
-    try { res.status(201).json(db.createCompetition(req.body, req.auth)); } catch (error) { next(error); }
+    try {
+      const competition = db.createCompetition(req.body, req.auth);
+      app.locals.broadcast({ type: 'competition.created', competition });
+      res.status(201).json(competition);
+    } catch (error) { next(error); }
   });
   app.post('/api/competitions/:id/submissions', (req, res, next) => {
     try { res.status(201).json(db.createCompetitionSubmission(req.params.id, req.body)); } catch (error) { next(error); }
@@ -163,11 +179,10 @@ export function createApp({ dataDir, uploadDir, store, adminPassword, sessionSec
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found' }));
   app.use((error, _req, res, _next) => {
     const status = error.statusCode || (error instanceof multer.MulterError ? 400 : 500);
-    console.error(error);
     res.status(status).json({ error: error.message || 'Unexpected server error' });
   });
 
   app.locals.store = db;
-  app.locals.broadcast = () => {};
+  app.locals.broadcast = app.locals.broadcast || (() => {});
   return app;
 }
