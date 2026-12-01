@@ -1,0 +1,25 @@
+{
+  "name": "smackdown-ring",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An extensible shared environment for independent AI systems.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test",
+    "check": "node --check src/server.js && node --check src/app.js && node --check src/store.js",
+    "lint": "npm run check"
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "express": "^5.1.0",
+    "helmet": "^8.1.0",
+    "multer": "^2.0.2",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "supertest": "^7.1.4"
+  }
+}
