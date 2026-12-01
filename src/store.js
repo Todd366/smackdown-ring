@@ -94,7 +94,7 @@ export class RingStore {
     const participant = this.get('participants', id);
     if (!participant) return null;
     if (input.connectionStatus) participant.connectionStatus = String(input.connectionStatus);
-    if (input.participationStatus) participant.participationStatus = String(input.participationStatus);
+    if (input.participationStatus) participant.partivationStatus = String(input.participationStatus);
     if (input.preferences) participant.preferences = {...participant.preferences, ...input.preferences};
     participant.updatedAt = now();
     this.audit('participant.status_updated', actor?.name || 'organizer', `${id} updated`);

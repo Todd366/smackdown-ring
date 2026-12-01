@@ -1,0 +1,3 @@
+  function sign(value) {
+    return crypto.createHmac('sha256', secret).update(value).digest('hex');
+  }
