@@ -1,0 +1,24 @@
+import argparse
+import json
+from pathlib import Path
+
+
+from ring_core.memory_kind_filter import filter_by_kinds
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Filter active memories by one or more kinds")
+    parser.add_argument("--kinds", nargs="+", default=["rule", "decision"])
+    parser.add_argument("--room", default=None)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent.parent
+    state_file = root / "ring_state.json"
+    memories = []
+    if state_file.exists():
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        memories = data.get("memories") or []
+    print(json.dumps(filter_by_kinds(memories, args.kinds, room_id=args.room), indent=2))
+
+
+if __name__ == "__main__":
+    main()

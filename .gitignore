@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+*.db
+*.sqlite3
+uploads/
+.env
+ring_state.json
+.venv/
+.wire_backups/
+__pycache__/
+*.pyc
+ring_state.json
+ring_state.json.bak
+ring_journal.jsonl
+.env
+.env.*

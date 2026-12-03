@@ -1,0 +1,23 @@
+import argparse
+import json
+from pathlib import Path
+
+
+from ring_core.room_thread_list import list_room_threads
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="List distinct thread IDs seen in a room")
+    parser.add_argument("--room", default="main-ring")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent.parent
+    state_file = root / "ring_state.json"
+    messages = []
+    if state_file.exists():
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        messages = data.get("messages") or []
+    print(json.dumps(list_room_threads(messages, args.room), indent=2))
+
+
+if __name__ == "__main__":
+    main()

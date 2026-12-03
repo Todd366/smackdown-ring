@@ -1,0 +1,23 @@
+import argparse
+import json
+from pathlib import Path
+
+
+from ring_core.room_memory_count import count_active_room_memories
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Count active memories in a room")
+    parser.add_argument("--room", default="main-ring")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent.parent
+    state_file = root / "ring_state.json"
+    memories = []
+    if state_file.exists():
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        memories = data.get("memories") or []
+    print(json.dumps({"room_id": args.room, "active_memories": count_active_room_memories(memories, args.room)}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

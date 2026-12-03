@@ -1,0 +1,24 @@
+import argparse
+import json
+from pathlib import Path
+
+
+from ring_core.session_brief import format_quick_brief
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Print a quick pinned memory brief for a room")
+    parser.add_argument("--room", default="main-ring")
+    parser.add_argument("--max-items", type=int, default=8)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent.parent
+    state_file = root / "ring_state.json"
+    memories = []
+    if state_file.exists():
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        memories = data.get("memories") or []
+    print(format_quick_brief(args.room, memories, max_items=args.max_items))
+
+
+if __name__ == "__main__":
+    main()
