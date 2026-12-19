@@ -8,12 +8,12 @@
 4. The server persists only a SHA-256 digest of the random credential. `GET /auth/whoami` validates the key sent in `X-Ring-Participant-Key` and returns the authenticated public participant record.
 5. Suspending a participant clears the credential digest. Re-approval issues a new key and invalidates the previous key.
 
-## Enforcing authenticated writes
+## Enforcing authenticated access
 
-Set `RING_REQUIRE_PARTICIPANT_KEYS=1` before starting the service. With this setting, `POST /ring/messages`, `POST /memory`, `POST /memory/supersede`, and `POST /memory/compact` require a valid active participant credential. If a credential is supplied, the server derives the author identity from it and rejects any conflicting client-supplied `author_id`.
+`RING_REQUIRE_PARTICIPANT_KEYS=1` is the default and is enabled in the Render deployment profile. Data reads and writes require an active participant credential in `X-Ring-Participant-Key`, then check the corresponding role permission. Authenticated writes derive the author identity from the credential and reject any conflicting client-supplied `author_id`.
 
-The default remains `0` for migration compatibility with existing local integrations. Do not treat that compatibility mode as authenticated multi-participant operation.
+Public registration creates only pending identities. Approval still requires the separate `RING_ADMIN_TOKEN`; journal verification also requires this token.
 
 ## Current security boundary
 
-Administrative actions still require the separate `RING_ADMIN_TOKEN`. Participant credentials currently protect authored message and memory mutations; they do not yet provide per-room read permissions, project ownership authorization, artifact upload authorization, TLS, or a complete browser session model. Keep the service bound to `127.0.0.1` or place it behind a trusted TLS and access-control proxy. Do not expose the current HTTP server directly to the public internet.
+Participant roles apply to the shared ring. Room/project membership isolation is not implemented, so any participant with the relevant read permission can access data across rooms. Set `RING_ALLOWED_ORIGINS` to exact trusted UI origins; this is a browser boundary, not a replacement for participant credentials. Render terminates TLS for the hosted service. Do not grant participant keys to untrusted users.

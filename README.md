@@ -35,11 +35,14 @@ Configuration is read from environment variables:
 | `RING_MAX_UPLOAD_BYTES` | `10485760` | Maximum upload size (10 MiB). |
 | `RING_BACKUP_KEEP` | `10` | Number of rolling state backups to retain. |
 | `RING_ADMIN_TOKEN` | empty (admin actions disabled) | Required to authorize administrative actions; send it as `X-Ring-Admin-Token`. |
+| `RING_ALLOWED_ORIGINS` | empty | Comma-separated exact browser origins allowed to call the API cross-origin. |
 | `RING_REQUIRE_ACTIVE_AUTHOR` | `1` | Requires an active participant when posting messages. |
-| `RING_REQUIRE_PARTICIPANT_KEYS` | `1` | Requires an individual participant API key for write operations. |
+| `RING_REQUIRE_PARTICIPANT_KEYS` | `1` | Requires an individual participant API key for write operations; data reads also require an active key. |
 | `RING_FOUNDER_PARTICIPANT_ID` | empty (no founder authority) | Exact approved participant ID bootstrapped as the reserved founder. |
+| `SUPABASE_URL` | empty (local persistence) | Supabase project URL; enables remote snapshots, journal, authorization state, and artifact storage. |
+| `SUPABASE_SERVICE_ROLE_KEY` | empty (local persistence) | Supabase service-role key. Keep it only in the backend host's secret environment. |
 
-**Security:** The default bind address is local-only (`127.0.0.1`). Administrative actions fail closed when `RING_ADMIN_TOKEN` is unset. Approval returns a participant API key once; store it securely because it cannot be retrieved later. Only its SHA-256 hash is persisted. Suspended participants lose access and re-approval rotates the credential. Authenticated writes use `X-Ring-Participant-Key` and cannot claim another participant's author ID. Participant-key and active-author enforcement are enabled by default. Set `RING_FOUNDER_PARTICIPANT_ID` to the founder's exact approved participant ID before starting the service to bootstrap institutional authority. The current HTTP service does not provide TLS or full per-room read authorization; keep it on loopback or behind a trusted TLS/authentication proxy and do not expose it directly to the internet.
+**Security:** The default bind address is local-only (`127.0.0.1`). Administrative actions fail closed when `RING_ADMIN_TOKEN` is unset. Approval returns a participant API key once; store it securely because it cannot be retrieved later. Only its SHA-256 hash is persisted. Suspended participants lose access and re-approval rotates the credential. Data reads and writes require an active participant key, and authenticated writes cannot claim another participant's author ID. Set `RING_FOUNDER_PARTICIPANT_ID` before starting the service to bootstrap institutional authority. CORS is disabled unless exact origins are configured. TLS must be terminated by the hosting platform or a trusted proxy. Participants with read permission can currently access shared data across rooms; room membership isolation is not implemented.
 
 ## Main capabilities
 
@@ -52,10 +55,10 @@ Configuration is read from environment variables:
 
 ## HTTP API overview
 
-- `GET /health`, `/participants`, `/projects`, `/artifacts`, `/auth/whoami` (credential required)
+- `GET /health` (public); `GET /participants`, `/projects`, `/artifacts`, `/auth/whoami` (participant credential required)
 - `POST /participants/register`, `POST /participants/{id}/approve`
 - `POST /projects`, `POST /ring/messages`; `GET /ring/messages`
-- `GET /memory`, `/memory/bootstrap`, `/memory/verify`
+- `GET /memory`, `/memory/bootstrap` (participant credential required); `/memory/verify` (admin token required)
 - `POST /memory` to commit; `POST /memory/supersede` and `POST /memory/compact` to mutate memory; `POST /memory/rebuild` to rebuild from the journal
 - `POST /artifacts/upload`; `GET /artifacts/{id}/download`
 - `GET /authorization/me`; `GET /authorization/grants` (admin token); `POST /authorization/grants` and `POST /authorization/grants/{grant_id}/revoke` (founder credential required)
@@ -65,7 +68,7 @@ JSON endpoints return structured errors and include an `X-Request-ID` response h
 
 ## Persistence
 
-The runtime data directory is the project directory by default:
+Without Supabase settings, the runtime data directory is the project directory by default:
 
 - `ring_state.json` — current snapshot
 - `ring_state.sha256` — snapshot checksum
@@ -74,7 +77,9 @@ The runtime data directory is the project directory by default:
 - `backups/` — rolling snapshots
 - `uploads/` and `projects/` — artifact and project data
 
-Back up these files/directories together while the server is stopped, or use the documented backup and recovery utilities. Do not edit the state or journal files manually while the server is running.
+When `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are set, Supabase is authoritative for the snapshot, append-only journal, authorization state, and uploaded artifact bytes. The local directory is a cache for rolling backups and project workspaces; project artifacts are rehydrated from Supabase Storage when needed. Apply `supabase/migrations/202612190001_ring_storage.sql` to create the required private tables and storage bucket before enabling those variables. The service fails to start if only one Supabase setting is configured or a remote persistence request fails.
+
+See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for the Vercel + Render + Supabase setup.
 
 ## Verification
 

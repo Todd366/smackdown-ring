@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 import app
-from ring_core.models import MemoryEntryCreate
+from ring_core.models import MemoryEntryCreate, ProjectCreate
 from ring_core.store import RingStore
 
 
@@ -18,6 +18,7 @@ class TestMemoryMutationRoutes(unittest.TestCase):
         self.original_store = app.STORE
         self.original_token = app.ADMIN_TOKEN
         self.original_require_keys = app.REQUIRE_PARTICIPANT_KEYS
+        self.original_allowed_origins = app.ALLOWED_ORIGINS
         app.STORE = RingStore(base_dir=Path(self.tmp.name))
         app.ADMIN_TOKEN = "test-ring-admin-token"
         app.REQUIRE_PARTICIPANT_KEYS = False
@@ -33,6 +34,7 @@ class TestMemoryMutationRoutes(unittest.TestCase):
         app.STORE = self.original_store
         app.ADMIN_TOKEN = self.original_token
         app.REQUIRE_PARTICIPANT_KEYS = self.original_require_keys
+        app.ALLOWED_ORIGINS = self.original_allowed_origins
         self.tmp.cleanup()
 
     def request(self, method, path, payload=None, admin_token=None, participant_key=None):
@@ -147,6 +149,89 @@ class TestMemoryMutationRoutes(unittest.TestCase):
             self.assertEqual(payload["error"]["code"], "forbidden")
         finally:
             app.ADMIN_TOKEN = configured_token
+
+    def test_data_reads_require_an_active_participant_key(self):
+        from ring_core.models import ParticipantApprovalRequest, ParticipantRegisterRequest
+
+        app.STORE.register_participant(
+            ParticipantRegisterRequest(participant_id="SYS-READER", platform_name="Reader")
+        )
+        approved = app.STORE.approve_participant(
+            "SYS-READER", ParticipantApprovalRequest(approve=True)
+        )
+        app.STORE.register_participant(
+            ParticipantRegisterRequest(participant_id="SYS-PENDING", platform_name="Pending")
+        )
+        project = app.STORE.create_project(
+            ProjectCreate(title="Private path", owner_id="SYS-READER")
+        )
+        app.STORE.save_artifact(
+            filename="private.txt",
+            content=b"artifact",
+            content_type="text/plain",
+            uploaded_by="SYS-READER",
+        )
+
+        status, payload = self.request("GET", "/ring/messages")
+        self.assertEqual(status, 401)
+        self.assertEqual(payload["error"]["code"], "participant_auth_required")
+
+        status, payload = self.request(
+            "GET", "/ring/messages", participant_key=approved["api_key"]
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, [])
+
+        status, participants = self.request(
+            "GET", "/participants", participant_key=approved["api_key"]
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual([item["participant_id"] for item in participants], ["SYS-READER"])
+
+        status, payload = self.request(
+            "GET",
+            "/participants?status=pending_approval",
+            participant_key=approved["api_key"],
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(payload["error"]["code"], "permission_denied")
+
+        status, projects = self.request(
+            "GET", "/projects", participant_key=approved["api_key"]
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("workspace_path", projects[0])
+        self.assertEqual(projects[0]["project_id"], project["project_id"])
+
+        status, artifacts = self.request(
+            "GET", "/artifacts", participant_key=approved["api_key"]
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("stored_path", artifacts[0])
+        self.assertNotIn("storage_key", artifacts[0])
+
+    def test_cors_preflight_allows_only_configured_origins(self):
+        app.ALLOWED_ORIGINS = {"https://ui.example"}
+        request = Request(
+            self.base + "/ring/messages",
+            method="OPTIONS",
+            headers={
+                "Origin": "https://ui.example",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "X-Ring-Participant-Key",
+            },
+        )
+        with urlopen(request, timeout=3) as response:
+            self.assertEqual(response.status, 204)
+            self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), "https://ui.example")
+
+        request = Request(
+            self.base + "/ring/messages",
+            method="OPTIONS",
+            headers={"Origin": "https://attacker.example"},
+        )
+        with urlopen(request, timeout=3) as response:
+            self.assertIsNone(response.headers.get("Access-Control-Allow-Origin"))
 
 
 if __name__ == "__main__":

@@ -18,28 +18,50 @@ ROLE_PERMISSIONS = {
 RESERVED = {"founder", "institutional_steward"}
 
 class AuthorizationStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, persistence=None):
         self.path = Path(path)
+        self.persistence = persistence
         self.lock = threading.RLock()
         self.grants = []
         self.audit = []
         self._load()
 
     def _load(self):
+        if self.persistence:
+            data = self.persistence.load_authorization()
+            if data is not None:
+                if not isinstance(data, dict):
+                    raise RuntimeError("Supabase authorization state is invalid")
+                self._set_state(data)
+                self._write_local()
+                return
         if self.path.exists():
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
-                    self.grants = data.get("grants", []) if isinstance(data.get("grants", []), list) else []
-                    self.audit = data.get("audit", []) if isinstance(data.get("audit", []), list) else []
+                    self._set_state(data)
+                    if self.persistence:
+                        self.persistence.save_authorization(
+                            {"version": 1, "grants": self.grants, "audit": self.audit}
+                        )
             except (OSError, ValueError):
                 raise RuntimeError("Authorization state is unreadable; refusing to start with empty permissions")
 
-    def _save(self):
+    def _set_state(self, data):
+        self.grants = data.get("grants", []) if isinstance(data.get("grants", []), list) else []
+        self.audit = data.get("audit", []) if isinstance(data.get("audit", []), list) else []
+
+    def _write_local(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(json.dumps({"version": 1, "grants": self.grants, "audit": self.audit}, indent=2), encoding="utf-8")
         tmp.replace(self.path)
+
+    def _save(self):
+        payload = {"version": 1, "grants": self.grants, "audit": self.audit}
+        self._write_local()
+        if self.persistence:
+            self.persistence.save_authorization(payload)
 
     def bootstrap_founder(self, participant_id: str):
         if not participant_id: return

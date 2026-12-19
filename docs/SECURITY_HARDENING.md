@@ -7,7 +7,9 @@
 - Project file listings no longer disclose absolute workspace paths.
 - Dashboard participant and message rendering uses DOM nodes and `textContent`; untrusted values are not interpolated into `innerHTML` or inline event-handler strings.
 - Responses include `nosniff`, frame denial, a restrictive content security policy, and a no-referrer policy.
-- Existing persistent store formats and identifiers are retained; this release does not rewrite user data.
+- Data-list, memory, relay, project, and artifact reads require an active participant credential and a role permission.
+- Cross-origin browser access is disabled by default and uses an exact `RING_ALLOWED_ORIGINS` allowlist.
+- Supabase persistence keeps snapshots, the append-only journal, authorization grants, and artifact bytes outside the application process.
 
 ## Configure administration
 
@@ -23,8 +25,8 @@ Send the token in the `X-Ring-Admin-Token` request header for administrative ope
 
 ## Remaining security boundary
 
-This is a security foundation, not a complete multi-user identity and authorization system. Participant IDs and authorship fields are still supplied by clients; ordinary read, message, memory, project, and artifact endpoints do not yet enforce authenticated principals or room/project membership. The admin token protects selected administrative operations only. Keep the service on loopback or behind a trusted access-controlled network boundary.
+This is not a complete multi-tenant identity system. Approved participants with read permissions can currently access shared data across rooms; room/project membership isolation is not implemented. Participant registration is open, but activation requires the administrator token. TLS must be terminated by the hosting platform or a trusted proxy. Do not assign participant credentials to untrusted users.
 
 ## Next implementation gate
 
-Add credential-backed participant principals, authenticated sessions, room/project membership, server-derived authorship, and deny-by-default access policies. Preserve existing participant IDs and stored data during migration. Add tests for impersonation, cross-room access, project ownership, artifact downloads, and session revocation before treating the service as multi-user secure.
+Add explicit room/project membership and privacy boundaries before inviting users who should not share all ring data. Add tests for cross-room access, project ownership, and authorization revocation before treating the service as multi-tenant secure.
