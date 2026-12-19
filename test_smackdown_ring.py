@@ -65,6 +65,33 @@ class TestSmackdownRingPersistence(unittest.TestCase):
         boot = reloaded.build_memory_bootstrap(room_id="main-ring", target_participant_id="SYS-BETA")
         self.assertIn("ThreadingHTTPServer", boot["bootstrap_text"])
 
+
+    def test_participant_key_is_hashed_persisted_and_rotated(self) -> None:
+        self.store.register_participant(
+            ParticipantRegisterRequest(participant_id="SYS-KEY", platform_name="Key Test")
+        )
+        approved = self.store.approve_participant(
+            "SYS-KEY", ParticipantApprovalRequest(approve=True)
+        )
+        first_key = approved["api_key"]
+        stored = self.store.participants["SYS-KEY"]
+        self.assertNotEqual(stored["api_key_hash"], first_key)
+        self.assertNotIn("api_key", stored)
+        self.assertEqual(self.store.authenticate_participant(first_key)["participant_id"], "SYS-KEY")
+
+        reloaded = RingStore(base_dir=Path(self._tmp.name))
+        self.assertEqual(reloaded.authenticate_participant(first_key)["participant_id"], "SYS-KEY")
+        suspended = reloaded.approve_participant(
+            "SYS-KEY", ParticipantApprovalRequest(approve=False)
+        )
+        self.assertEqual(suspended["status"], ParticipantStatus.SUSPENDED.value)
+        self.assertIsNone(reloaded.authenticate_participant(first_key))
+
+        with self.assertRaises(ValidationError):
+            reloaded.register_participant(
+                ParticipantRegisterRequest(participant_id="SYS-KEY", platform_name="Takeover")
+            )
+
     def test_corrupt_state_recovers_from_backup(self) -> None:
         self.store.register_participant(
             ParticipantRegisterRequest(participant_id="SYS-ONE", platform_name="One")

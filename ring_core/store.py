@@ -1,5 +1,7 @@
 import hashlib
 import json
+import hmac
+import secrets
 from pathlib import Path
 import threading
 from typing import Optional
@@ -151,9 +153,31 @@ class RingStore:
             self.checksum_file.write_text(f"{digest}  ring_state.json\n", encoding="utf-8")
             self._rotate_backups(raw_bytes)
 
+    @staticmethod
+    def _public_participant(record: dict) -> dict:
+        public = dict(record)
+        public.pop("api_key_hash", None)
+        public.pop("api_key_issued_at", None)
+        return public
+
+    def authenticate_participant(self, api_key: str) -> Optional[dict]:
+        if not isinstance(api_key, str) or not api_key.startswith("srk_") or len(api_key) > 256:
+            return None
+        supplied_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+        with self._lock:
+            for record in self.participants.values():
+                stored_hash = record.get("api_key_hash") or ""
+                if stored_hash and hmac.compare_digest(supplied_hash, stored_hash):
+                    if record.get("status") != ParticipantStatus.ACTIVE.value:
+                        return None
+                    return self._public_participant(record)
+        return None
+
     def register_participant(self, req: ParticipantRegisterRequest) -> dict:
         with self._lock:
             existing = self.participants.get(req.participant_id)
+            if existing:
+                raise ValidationError("Participant ID is already registered; contact an administrator for changes.")
             now = utc_now_iso()
             conn_mode = _to_connection_mode(req.connection_mode)
             record = {
@@ -167,18 +191,16 @@ class RingStore:
                 "accepts_challenges": req.accepts_challenges,
                 "shares_workspace_by_default": req.shares_workspace_by_default,
                 "notes": req.notes,
-                "status": (
-                    existing["status"]
-                    if existing and existing.get("status") == ParticipantStatus.ACTIVE.value
-                    else ParticipantStatus.PENDING_APPROVAL.value
-                ),
-                "registered_at": existing["registered_at"] if existing else now,
+                "status": ParticipantStatus.PENDING_APPROVAL.value,
+                "registered_at": now,
                 "updated_at": now,
+                "api_key_hash": None,
+                "api_key_issued_at": None,
             }
             self.participants[req.participant_id] = record
             self._append_journal("participant_registered", record)
             self._save_state()
-            return dict(record)
+            return self._public_participant(record)
 
     def approve_participant(
         self, participant_id: str, req: ParticipantApprovalRequest
@@ -193,6 +215,15 @@ class RingStore:
                 if req.approve
                 else ParticipantStatus.SUSPENDED.value
             )
+            issued_key = None
+            if req.approve:
+                issued_key = "srk_" + secrets.token_urlsafe(32)
+                record["api_key_hash"] = hashlib.sha256(issued_key.encode("utf-8")).hexdigest()
+                record["api_key_issued_at"] = utc_now_iso()
+                record.pop("api_key_revoked_at", None)
+            else:
+                record["api_key_hash"] = None
+                record["api_key_revoked_at"] = utc_now_iso()
             if req.session_ref is not None:
                 record["session_ref"] = req.session_ref
             if req.connection_mode is not None:
@@ -200,11 +231,14 @@ class RingStore:
             record["updated_at"] = utc_now_iso()
             self._append_journal("participant_approval_updated", record)
             self._save_state()
-            return dict(record)
+            result = self._public_participant(record)
+            if issued_key:
+                result["api_key"] = issued_key
+            return result
 
     def list_participants(self, status: Optional[ParticipantStatus] = None) -> list[dict]:
         with self._lock:
-            items = [dict(p) for p in self.participants.values()]
+            items = [self._public_participant(p) for p in self.participants.values()]
             if status:
                 target = status.value if isinstance(status, ParticipantStatus) else str(status)
                 items = [p for p in items if p["status"] == target]

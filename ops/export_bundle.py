@@ -1,6 +1,7 @@
 import argparse
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 import zipfile
 
 SKIP_DIRS = {".venv", "__pycache__", ".git", "exports"}

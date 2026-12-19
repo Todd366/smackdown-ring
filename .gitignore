@@ -1,17 +1,24 @@
+# Python environment and cache
 .venv/
 __pycache__/
-*.pyc
+*.py[cod]
+
+# Local databases and runtime state
 *.db
 *.sqlite3
-uploads/
-.env
 ring_state.json
-.venv/
-.wire_backups/
-__pycache__/
-*.pyc
-ring_state.json
-ring_state.json.bak
+ring_state.json.*
+ring_authorization.json
+ring_authorization.json.*
 ring_journal.jsonl
+ring_journal.jsonl.*
+
+# Local secrets
 .env
 .env.*
+!.env.example
+
+# Runtime directories and backups
+uploads/
+.wire_backups/
+backups/
