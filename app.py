@@ -1052,7 +1052,7 @@ class RingHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    host = os.environ.get("RING_HOST", "127.0.0.1")
+    host = os.environ.get("RING_HOST", "0.0.0.0")
     port = int(os.environ.get("RING_PORT", os.environ.get("PORT", "8000")))
     server = ThreadingHTTPServer((host, port), RingHandler)
     print(f"Smackdown Ring v3 (Hardened Persistent Memory Hub) running on http://{host}:{port}")
