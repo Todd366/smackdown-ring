@@ -21,6 +21,7 @@ from ring_core.models import (
     validate_identifier,
     utc_now_iso,
 )
+from ring_core.supabase_persistence import SupabasePersistence
 
 SCHEMA_VERSION = 2
 
@@ -47,9 +48,11 @@ class RingStore:
         base_dir: Path | None = None,
         max_upload_bytes: int = 10 * 1024 * 1024,
         backup_keep: int = 10,
+        persistence: SupabasePersistence | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self.base_dir = (base_dir or Path.cwd()).resolve()
+        self.persistence = persistence
         self.max_upload_bytes = max_upload_bytes
         self.backup_keep = max(1, int(backup_keep))
         self.uploads_dir = (self.base_dir / "uploads").resolve()
@@ -68,10 +71,116 @@ class RingStore:
         self.artifacts: dict[str, dict] = {}
         self.messages: list[dict] = []
         self.memories: list[dict] = []
+        self.last_event_id: str | None = None
+        if self.persistence:
+            self._sync_remote_files()
         self._load_state()
+        journal_event_id = self._last_journal_event_id()
+        if (
+            self.persistence
+            and journal_event_id
+            and self.last_event_id != journal_event_id
+        ):
+            self.rebuild_from_journal()
+            self._load_state()
+        if self.persistence:
+            self._migrate_local_artifacts()
+
+    def _migrate_local_artifacts(self) -> None:
+        changed = False
+        for artifact in self.artifacts.values():
+            if artifact.get("storage_key"):
+                continue
+            file_path = Path(artifact["stored_path"]).resolve()
+            if not any(_is_within(file_path, root) for root in (self.uploads_dir, self.projects_dir)):
+                raise RuntimeError("Cannot migrate artifact outside the configured data directory.")
+            if not file_path.is_file():
+                raise RuntimeError(
+                    f"Cannot migrate missing local artifact {artifact.get('artifact_id', 'unknown')}."
+                )
+            storage_key = f"artifacts/{artifact['artifact_id']}/{file_path.name}"
+            self.persistence.upload_artifact(
+                storage_key,
+                file_path.read_bytes(),
+                artifact.get("content_type") or "application/octet-stream",
+            )
+            artifact["storage_key"] = storage_key
+            changed = True
+        if changed:
+            self._save_state()
+
+    def _sync_remote_files(self) -> None:
+        remote_journal = self.persistence.load_journal()
+        local_records = []
+        if self.journal_file.is_file():
+            records = []
+            for line_number, line in enumerate(
+                self.journal_file.read_text(encoding="utf-8").splitlines(), start=1
+            ):
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError(
+                        f"Cannot migrate malformed journal entry on line {line_number}."
+                    ) from exc
+                if not isinstance(record, dict) or not record.get("event_id"):
+                    raise RuntimeError(f"Cannot migrate invalid journal entry on line {line_number}.")
+                records.append(record)
+            local_records = records
+        remote_event_ids = {record.get("event_id") for record in remote_journal}
+        for record in local_records:
+            if record["event_id"] not in remote_event_ids:
+                self.persistence.append_journal(record)
+                remote_event_ids.add(record["event_id"])
+        if local_records and (not remote_journal or len(remote_event_ids) > len(remote_journal)):
+            remote_journal = self.persistence.load_journal()
+        if remote_journal:
+            lines = [json.dumps(record, ensure_ascii=False) for record in remote_journal]
+            self.journal_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        remote_snapshot = self.persistence.load_snapshot()
+        if remote_snapshot:
+            snapshot_text = remote_snapshot["snapshot_text"]
+            checksum = remote_snapshot["checksum"]
+            self.state_file.write_text(snapshot_text, encoding="utf-8")
+            self.checksum_file.write_text(f"{checksum}  ring_state.json\n", encoding="utf-8")
+        elif self.state_file.is_file():
+            raw_bytes = self.state_file.read_bytes()
+            try:
+                local_data = json.loads(raw_bytes.decode("utf-8"))
+                expected = (
+                    self.checksum_file.read_text(encoding="utf-8").strip().split()[0]
+                    if self.checksum_file.is_file()
+                    else ""
+                )
+            except (OSError, json.JSONDecodeError, IndexError) as exc:
+                raise RuntimeError("Cannot migrate unreadable local state to Supabase.") from exc
+            checksum = self._compute_digest(raw_bytes)
+            if not isinstance(local_data, dict) or (expected and expected != checksum):
+                raise RuntimeError("Cannot migrate invalid or checksum-mismatched local state to Supabase.")
+            self.persistence.save_snapshot(raw_bytes.decode("utf-8"), checksum)
 
     def _compute_digest(self, raw_bytes: bytes) -> str:
         return hashlib.sha256(raw_bytes).hexdigest()
+
+    def _last_journal_event_id(self) -> str | None:
+        if not self.journal_file.is_file():
+            return None
+        last_event_id = None
+        for line in self.journal_file.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if (
+                isinstance(record, dict)
+                and isinstance(record.get("event_id"), str)
+                and isinstance(record.get("payload"), dict)
+            ):
+                last_event_id = record["event_id"]
+        return last_event_id
 
     def _append_journal(self, event_type: str, payload: dict) -> None:
         record = {
@@ -83,6 +192,9 @@ class RingStore:
         line = json.dumps(record, ensure_ascii=False) + "\n"
         with self.journal_file.open("a", encoding="utf-8") as fh:
             fh.write(line)
+        if self.persistence:
+            self.persistence.append_journal(record)
+        self.last_event_id = record["event_id"]
 
     def _rotate_backups(self, raw_bytes: bytes) -> None:
         stamp = utc_now_iso().replace(":", "-").replace(".", "-")
@@ -132,12 +244,30 @@ class RingStore:
             self.artifacts = data.get("artifacts", {}) or {}
             self.messages = data.get("messages", []) or []
             self.memories = data.get("memories", []) or []
+            self.last_event_id = data.get("last_event_id")
+            for project in self.projects.values():
+                old_path = Path(project.get("workspace_path", "workspace"))
+                workspace = (self.projects_dir / old_path.name).resolve()
+                if not _is_within(workspace, self.projects_dir):
+                    raise ValueError("Project workspace path violates storage boundary.")
+                workspace.mkdir(parents=True, exist_ok=True)
+                project["workspace_path"] = str(workspace)
+            for artifact in self.artifacts.values():
+                stored_name = Path(artifact.get("stored_path", "artifact.bin")).name
+                project_id = artifact.get("project_id")
+                target_dir = (
+                    Path(self.projects[project_id]["workspace_path"])
+                    if project_id in self.projects
+                    else self.uploads_dir
+                )
+                artifact["stored_path"] = str((target_dir / stored_name).resolve())
 
     def _save_state(self) -> None:
         with self._lock:
             snapshot = {
                 "schema_version": SCHEMA_VERSION,
                 "updated_at": utc_now_iso(),
+                "last_event_id": self.last_event_id,
                 "participants": self.participants,
                 "projects": self.projects,
                 "artifacts": self.artifacts,
@@ -152,6 +282,8 @@ class RingStore:
             tmp_file.replace(self.state_file)
             self.checksum_file.write_text(f"{digest}  ring_state.json\n", encoding="utf-8")
             self._rotate_backups(raw_bytes)
+            if self.persistence:
+                self.persistence.save_snapshot(raw_bytes.decode("utf-8"), digest)
 
     @staticmethod
     def _public_participant(record: dict) -> dict:
@@ -315,6 +447,14 @@ class RingStore:
                 raise ValidationError("Artifact target path outside base directory.")
             file_path.write_bytes(content)
 
+            storage_key = f"artifacts/{artifact_id}/{stored_name}"
+            if self.persistence:
+                self.persistence.upload_artifact(
+                    storage_key,
+                    content,
+                    (content_type or "application/octet-stream").split(";")[0].strip(),
+                )
+
             if resolved_project_id:
                 self.projects[resolved_project_id]["artifact_ids"].append(artifact_id)
 
@@ -330,6 +470,8 @@ class RingStore:
                 "room_id": room,
                 "created_at": utc_now_iso(),
             }
+            if self.persistence:
+                record["storage_key"] = storage_key
             self.artifacts[artifact_id] = record
             self._append_journal("artifact_saved", record)
             self._save_state()
@@ -346,8 +488,24 @@ class RingStore:
             if not any(_is_within(file_path, root) for root in allowed_roots):
                 raise ValidationError("Artifact path violates storage boundary.")
             if not file_path.is_file():
-                return None
+                storage_key = art.get("storage_key")
+                if not self.persistence or not storage_key:
+                    return None
+                file_path.parent.mkdir(parents=True, exist_ok=True)
+                file_path.write_bytes(self.persistence.download_artifact(storage_key))
             return dict(art), file_path
+
+    def materialize_project_artifacts(self, project_id: str) -> None:
+        with self._lock:
+            if project_id not in self.projects:
+                raise ValidationError(f"Unknown project_id: {project_id}")
+            artifact_ids = [
+                artifact_id
+                for artifact_id, artifact in self.artifacts.items()
+                if artifact.get("project_id") == project_id
+            ]
+            for artifact_id in artifact_ids:
+                self.resolve_artifact_file(artifact_id)
 
     def post_message(self, req: RingMessageCreate, require_active_participant: bool = False) -> dict:
         with self._lock:
@@ -733,6 +891,8 @@ def _attach_journal_replay() -> None:
                     continue
 
                 replayed += 1
+                if isinstance(evt.get("event_id"), str):
+                    self.last_event_id = evt["event_id"]
                 if etype in ("participant_registered", "participant_approval_updated"):
                     pid = payload.get("participant_id")
                     if pid:

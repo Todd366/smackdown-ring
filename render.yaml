@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: smackdown-ring-api
+    runtime: python
+    plan: free
+    buildCommand: python -m compileall -q .
+    startCommand: python app.py
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.0
+      - key: PORT
+        value: 10000
+      - key: RING_HOST
+        value: 0.0.0.0
+      - key: RING_DATA_DIR
+        value: /tmp/smackdown-ring
+      - key: RING_REQUIRE_PARTICIPANT_KEYS
+        value: "true"
+      - key: RING_REQUIRE_ACTIVE_AUTHOR
+        value: "true"
+      - key: RING_ADMIN_TOKEN
+        generateValue: true
+      - key: RING_ALLOWED_ORIGINS
+        sync: false
+      - key: RING_FOUNDER_PARTICIPANT_ID
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false

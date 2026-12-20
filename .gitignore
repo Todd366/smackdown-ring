@@ -22,3 +22,4 @@ ring_journal.jsonl.*
 uploads/
 .wire_backups/
 backups/
+dist/

@@ -1,0 +1,10 @@
+{
+  "buildCommand": "python3 scripts/build_vercel.py",
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/join",
+      "destination": "/join.html"
+    }
+  ]
+}

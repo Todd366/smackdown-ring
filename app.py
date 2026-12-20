@@ -21,10 +21,17 @@ from ring_core.models import (
 )
 from ring_core.store import RingStore
 from ring_core.authorization import AuthorizationStore, ROLE_PERMISSIONS
+from ring_core.supabase_persistence import SupabasePersistence
 
 BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("RING_DATA_DIR", str(BASE_DIR))).resolve()
 MAX_UPLOAD_BYTES = int(os.environ.get("RING_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 ADMIN_TOKEN = os.environ.get("RING_ADMIN_TOKEN", "").strip()
+ALLOWED_ORIGINS = {
+    origin.strip().rstrip("/")
+    for origin in os.environ.get("RING_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+}
 REQUIRE_PARTICIPANT_KEYS = os.environ.get("RING_REQUIRE_PARTICIPANT_KEYS", "1").strip().lower() in ("1", "true", "yes")
 REQUIRE_ACTIVE_AUTHOR = os.environ.get("RING_REQUIRE_ACTIVE_AUTHOR", "1").strip() in (
     "1",
@@ -32,8 +39,13 @@ REQUIRE_ACTIVE_AUTHOR = os.environ.get("RING_REQUIRE_ACTIVE_AUTHOR", "1").strip(
     "yes",
 )
 
-STORE = RingStore(base_dir=BASE_DIR, max_upload_bytes=MAX_UPLOAD_BYTES)
-AUTHZ = AuthorizationStore(BASE_DIR / "ring_authorization.json")
+PERSISTENCE = SupabasePersistence.from_env()
+STORE = RingStore(
+    base_dir=DATA_DIR,
+    max_upload_bytes=MAX_UPLOAD_BYTES,
+    persistence=PERSISTENCE,
+)
+AUTHZ = AuthorizationStore(DATA_DIR / "ring_authorization.json", persistence=PERSISTENCE)
 FOUNDER_ID = os.environ.get("RING_FOUNDER_PARTICIPANT_ID", "").strip()
 AUTHZ.bootstrap_founder(FOUNDER_ID)
 
@@ -96,13 +108,21 @@ JOIN_HTML = """<!doctype html>
 
   <script>
     const out = document.getElementById("out");
+    function apiUrl(path) {
+      const base = window.RING_API_BASE_URL || (window.RING_API_REQUIRED ? "" : window.location.origin);
+      if (!base) throw new Error("Set RING_API_URL in Vercel before using this page.");
+      return new URL(path, base).toString();
+    }
+    if (window.RING_API_REQUIRED && !window.RING_API_BASE_URL) {
+      out.textContent = "Configure the RING_API_URL environment variable in Vercel to connect the API.";
+    }
     document.getElementById("regForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target).entries());
       body.capabilities = [];
       body.accepts_challenges = true;
       body.shares_workspace_by_default = false;
-      const res = await fetch("/participants/register", {
+      const res = await fetch(apiUrl("/participants/register"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
@@ -117,7 +137,7 @@ JOIN_HTML = """<!doctype html>
       const token = (fd.get("admin_token") || "").trim();
       const headers = { "Content-Type": "application/json" };
       if (token) headers["X-Ring-Admin-Token"] = token;
-      const res = await fetch(`/participants/${encodeURIComponent(pid)}/approve`, {
+      const res = await fetch(apiUrl(`/participants/${encodeURIComponent(pid)}/approve`), {
         method: "POST",
         headers,
         body: JSON.stringify({ approve: true })
@@ -246,6 +266,24 @@ RING_HTML = """<!doctype html>
   <script>
     let lastRelayPayload = "";
 
+    function apiUrl(path) {
+      const base = window.RING_API_BASE_URL || (window.RING_API_REQUIRED ? "" : window.location.origin);
+      if (!base) throw new Error("Set RING_API_URL in Vercel before using this page.");
+      return new URL(path, base).toString();
+    }
+
+    async function apiFetch(path, options = {}) {
+      const response = await fetch(apiUrl(path), {
+        ...options,
+        headers: participantHeaders(options.headers || {})
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.error?.message || `Request failed (${response.status})`);
+      }
+      return payload;
+    }
+
     function setAuthor(pid) {
       document.getElementById("authorInput").value = pid;
       document.getElementById("relayTarget").value = pid;
@@ -253,9 +291,13 @@ RING_HTML = """<!doctype html>
 
     async function buildRelay(messageId) {
       const target = document.getElementById("relayTarget").value || "SYS-EXTERNAL";
-      const data = await fetch(`/relay/${encodeURIComponent(messageId)}/target/${encodeURIComponent(target)}`).then(r => r.json());
-      lastRelayPayload = data.payload_text || JSON.stringify(data, null, 2);
-      document.getElementById("relayBox").textContent = JSON.stringify(data, null, 2);
+      try {
+        const data = await apiFetch(`/relay/${encodeURIComponent(messageId)}/target/${encodeURIComponent(target)}`);
+        lastRelayPayload = data.payload_text || JSON.stringify(data, null, 2);
+        document.getElementById("relayBox").textContent = JSON.stringify(data, null, 2);
+      } catch (error) {
+        document.getElementById("relayBox").textContent = error.message;
+      }
     }
 
     async function copyRelayPayload() {
@@ -274,14 +316,23 @@ RING_HTML = """<!doctype html>
       const memUrl = `/memory?room_id=${encodeURIComponent(room)}`;
       const bootUrl = `/memory/bootstrap?room_id=${encodeURIComponent(room)}`;
 
-      const [msgs, parts, projs, arts, mems, boot] = await Promise.all([
-        fetch(msgUrl).then(r => r.json()),
-        fetch("/participants").then(r => r.json()),
-        fetch("/projects").then(r => r.json()),
-        fetch("/artifacts").then(r => r.json()),
-        fetch(memUrl).then(r => r.json()),
-        fetch(bootUrl).then(r => r.json())
-      ]);
+      let data;
+      try {
+        data = await Promise.all([
+          apiFetch(msgUrl),
+          apiFetch("/participants"),
+          apiFetch("/projects"),
+          apiFetch("/artifacts"),
+          apiFetch(memUrl),
+          apiFetch(bootUrl)
+        ]);
+      } catch (error) {
+        document.getElementById("stateBox").textContent =
+          `${error.message}. Enter an approved participant API key above.`;
+        document.getElementById("bootstrapBox").textContent = "Participant authentication required.";
+        return;
+      }
+      const [msgs, parts, projs, arts, mems, boot] = data;
 
       const quick = document.getElementById("quickSystems");
       quick.replaceChildren();
@@ -338,12 +389,12 @@ RING_HTML = """<!doctype html>
 
       const artsWithLinks = arts.map(a => ({
         ...a,
-        download_url: `/artifacts/${encodeURIComponent(a.artifact_id)}/download`
+        download_url: apiUrl(`/artifacts/${encodeURIComponent(a.artifact_id)}/download`)
       }));
       const projsWithLinks = projs.map(p => ({
         ...p,
-        files_url: `/projects/${encodeURIComponent(p.project_id)}/files`,
-        export_zip_url: `/projects/${encodeURIComponent(p.project_id)}/export.zip`
+        files_url: apiUrl(`/projects/${encodeURIComponent(p.project_id)}/files`),
+        export_zip_url: apiUrl(`/projects/${encodeURIComponent(p.project_id)}/export.zip`)
       }));
       document.getElementById("stateBox").textContent = JSON.stringify({
         participants: parts,
@@ -372,7 +423,7 @@ RING_HTML = """<!doctype html>
       };
       if (raw.challenge_target_id) body.challenge_target_id = raw.challenge_target_id;
       if (raw.thread_id) body.thread_id = raw.thread_id;
-      await fetch("/ring/messages", {
+      await apiFetch("/ring/messages", {
         method: "POST",
         headers: participantHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(body)
@@ -393,7 +444,7 @@ RING_HTML = """<!doctype html>
         pinned: Boolean(raw.pinned),
         tags: (raw.tags_raw || "").split(",").map(s => s.trim()).filter(Boolean)
       };
-      await fetch("/memory", {
+      await apiFetch("/memory", {
         method: "POST",
         headers: participantHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(body)
@@ -407,7 +458,7 @@ RING_HTML = """<!doctype html>
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target).entries());
       body.built_in_external_sandbox = true;
-      await fetch("/projects", {
+      await apiFetch("/projects", {
         method: "POST",
         headers: participantHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(body)
@@ -420,7 +471,7 @@ RING_HTML = """<!doctype html>
       e.preventDefault();
       const fd = new FormData(e.target);
       if (!fd.get("project_id")) fd.delete("project_id");
-      await fetch("/artifacts/upload", { method: "POST", headers: participantHeaders(), body: fd });
+      await apiFetch("/artifacts/upload", { method: "POST", body: fd });
       e.target.reset();
       refreshAll();
     });
@@ -468,10 +519,23 @@ class RingHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+        self._send_cors_headers()
         if req_id:
             self.send_header("X-Request-ID", req_id)
         self.end_headers()
         self.wfile.write(raw)
+
+    def _send_cors_headers(self) -> None:
+        origin = (self.headers.get("Origin") or "").rstrip("/")
+        if origin and origin in ALLOWED_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, X-Request-ID, X-Ring-Admin-Token, X-Ring-Participant-Key",
+            )
+            self.send_header("Access-Control-Max-Age", "600")
 
     def _send_error_json(self, status_code: int, code: str, message: str, req_id: str) -> None:
         self._send_json(
@@ -489,6 +553,7 @@ class RingHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+        self._send_cors_headers()
         if req_id:
             self.send_header("X-Request-ID", req_id)
         self.end_headers()
@@ -533,6 +598,29 @@ class RingHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _require_read_permission(
+        self,
+        permission: str,
+        req_id: str,
+        scope_type: str = "global",
+        scope_id: str = "*",
+    ) -> str | None:
+        supplied = (self.headers.get("X-Ring-Participant-Key") or "").strip()
+        participant = STORE.authenticate_participant(supplied) if supplied else None
+        if not participant:
+            self._send_error_json(401, "participant_auth_required", "A valid X-Ring-Participant-Key is required", req_id)
+            return None
+        actor = participant["participant_id"]
+        if not self._require_permission(actor, permission, req_id, scope_type, scope_id):
+            return None
+        return actor
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self) -> None:
         req_id = self._new_request_id()
         parsed = urlparse(self.path)
@@ -553,15 +641,6 @@ class RingHandler(BaseHTTPRequestHandler):
                         "status": "ok",
                         "service": "smackdown-ring",
                         "schema_version": 2,
-                        "api_keys_required": REQUIRE_PARTICIPANT_KEYS,
-                        "admin_token_enabled": bool(ADMIN_TOKEN),
-                        "require_active_author": REQUIRE_ACTIVE_AUTHOR,
-                        "participants": len(STORE.participants),
-                        "projects": len(STORE.projects),
-                        "artifacts": len(STORE.artifacts),
-                        "messages": len(STORE.messages),
-                        "memories": len(STORE.memories),
-                        "backups": len(list(STORE.backups_dir.glob("ring_state_*.json"))),
                     },
                     req_id=req_id,
                 )
@@ -586,12 +665,29 @@ class RingHandler(BaseHTTPRequestHandler):
                     self._send_error_json(403, "forbidden", "Invalid or missing admin token", req_id); return
                 self._send_json(200, AUTHZ.grants, req_id=req_id); return
             if path == "/participants":
+                actor = self._require_read_permission("message.read", req_id)
+                if actor is None:
+                    return
                 status_raw = qs.get("status", [None])[0]
+                if status_raw is None:
+                    status_raw = ParticipantStatus.ACTIVE.value
+                elif status_raw != ParticipantStatus.ACTIVE.value and not AUTHZ.allowed(
+                    actor, "participant.manage"
+                ):
+                    self._send_error_json(403, "permission_denied", "Participant management permission is required", req_id)
+                    return
                 status_enum = ParticipantStatus(status_raw) if status_raw else None
                 self._send_json(200, STORE.list_participants(status=status_enum), req_id=req_id)
                 return
             if path == "/projects":
-                self._send_json(200, list(STORE.projects.values()), req_id=req_id)
+                if self._require_read_permission("project.read", req_id) is None:
+                    return
+                projects = []
+                for project in STORE.projects.values():
+                    public_project = dict(project)
+                    public_project.pop("workspace_path", None)
+                    projects.append(public_project)
+                self._send_json(200, projects, req_id=req_id)
                 return
             if path.startswith("/projects/") and path.endswith("/files"):
                 proj_id = path[len("/projects/") : -len("/files")]
@@ -599,6 +695,9 @@ class RingHandler(BaseHTTPRequestHandler):
                 if not proj:
                     self._send_error_json(404, "not_found", "Project not found", req_id)
                     return
+                if self._require_read_permission("project.read", req_id, "room", proj.get("room_id", "main-ring")) is None:
+                    return
+                STORE.materialize_project_artifacts(proj_id)
                 ws = Path(proj["workspace_path"]).resolve()
                 if not ws.is_dir():
                     self._send_error_json(404, "missing_workspace", "Workspace missing on disk", req_id)
@@ -623,6 +722,9 @@ class RingHandler(BaseHTTPRequestHandler):
                 if not proj:
                     self._send_error_json(404, "not_found", "Project not found", req_id)
                     return
+                if self._require_read_permission("project.read", req_id, "room", proj.get("room_id", "main-ring")) is None:
+                    return
+                STORE.materialize_project_artifacts(proj_id)
                 ws = Path(proj["workspace_path"]).resolve()
                 buf = io.BytesIO()
                 with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -639,15 +741,30 @@ class RingHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Disposition", f'attachment; filename="{safe_zip}"')
                 self.send_header("Content-Length", str(len(zip_bytes)))
                 self.send_header("X-Content-Type-Options", "nosniff")
+                self._send_cors_headers()
                 self.send_header("X-Request-ID", req_id)
                 self.end_headers()
                 self.wfile.write(zip_bytes)
                 return
             if path == "/artifacts":
-                self._send_json(200, list(STORE.artifacts.values()), req_id=req_id)
+                if self._require_read_permission("artifact.read", req_id) is None:
+                    return
+                artifacts = []
+                for artifact in STORE.artifacts.values():
+                    public_artifact = dict(artifact)
+                    public_artifact.pop("stored_path", None)
+                    public_artifact.pop("storage_key", None)
+                    artifacts.append(public_artifact)
+                self._send_json(200, artifacts, req_id=req_id)
                 return
             if path.startswith("/artifacts/") and path.endswith("/download"):
                 art_id = path[len("/artifacts/") : -len("/download")]
+                artifact = STORE.artifacts.get(art_id)
+                if not artifact:
+                    self._send_error_json(404, "not_found", "Artifact or file not found", req_id)
+                    return
+                if self._require_read_permission("artifact.read", req_id, "room", artifact.get("room_id", "main-ring")) is None:
+                    return
                 resolved = STORE.resolve_artifact_file(art_id)
                 if not resolved:
                     self._send_error_json(404, "not_found", "Artifact or file not found", req_id)
@@ -660,12 +777,15 @@ class RingHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("X-Content-Type-Options", "nosniff")
+                self._send_cors_headers()
                 self.send_header("X-Request-ID", req_id)
                 self.end_headers()
                 self.wfile.write(raw)
                 return
             if path == "/ring/messages":
                 room_id = qs.get("room_id", ["main-ring"])[0]
+                if self._require_read_permission("message.read", req_id, "room", room_id) is None:
+                    return
                 thread_id = qs.get("thread_id", [None])[0]
                 limit = int(qs.get("limit", ["50"])[0])
                 self._send_json(
@@ -681,6 +801,8 @@ class RingHandler(BaseHTTPRequestHandler):
                 kind = qs.get("kind", [None])[0]
                 pinned_only = (qs.get("pinned_only", ["0"])[0]).lower() in ("1", "true", "yes")
                 limit = int(qs.get("limit", ["100"])[0])
+                if self._require_read_permission("memory.read", req_id, "room", room_id) is None:
+                    return
                 self._send_json(
                     200,
                     STORE.list_memories(
@@ -695,10 +817,15 @@ class RingHandler(BaseHTTPRequestHandler):
                 )
                 return
             if path == "/memory/verify":
+                if not self._authorized_admin():
+                    self._send_error_json(403, "forbidden", "Invalid or missing admin token", req_id)
+                    return
                 self._send_json(200, STORE.verify_journal(), req_id=req_id)
                 return
             if path == "/memory/bootstrap":
                 room_id = qs.get("room_id", ["main-ring"])[0]
+                if self._require_read_permission("memory.read", req_id, "room", room_id) is None:
+                    return
                 thread_id = qs.get("thread_id", [None])[0]
                 target_id = qs.get("target_id", [None])[0]
                 recent_limit = int(qs.get("recent_limit", ["10"])[0])
@@ -717,11 +844,26 @@ class RingHandler(BaseHTTPRequestHandler):
                 rest = path[len("/relay/") :]
                 parts = rest.split("/target/", 1)
                 if len(parts) == 2 and parts[0] and parts[1]:
+                    message = next(
+                        (item for item in STORE.messages if item.get("message_id") == parts[0]),
+                        None,
+                    )
+                    if not message:
+                        self._send_error_json(404, "not_found", "Message not found", req_id)
+                        return
+                    if self._require_read_permission(
+                        "message.read", req_id, "room", message.get("room_id", "main-ring")
+                    ) is None:
+                        return
                     include_mem = (qs.get("include_memories", ["1"])[0]).lower() in (
                         "1",
                         "true",
                         "yes",
                     )
+                    if include_mem and self._require_read_permission(
+                        "memory.read", req_id, "room", message.get("room_id", "main-ring")
+                    ) is None:
+                        return
                     packet = STORE.build_relay_packet(
                         parts[0], parts[1], include_pinned_memories=include_mem
                     )
@@ -911,7 +1053,7 @@ class RingHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     host = os.environ.get("RING_HOST", "127.0.0.1")
-    port = int(os.environ.get("RING_PORT", "8000"))
+    port = int(os.environ.get("RING_PORT", os.environ.get("PORT", "8000")))
     server = ThreadingHTTPServer((host, port), RingHandler)
     print(f"Smackdown Ring v3 (Hardened Persistent Memory Hub) running on http://{host}:{port}")
     try:
