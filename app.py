@@ -21,7 +21,7 @@ from ring_core.models import (
 )
 from ring_core.store import RingStore
 from ring_core.authorization import AuthorizationStore, ROLE_PERMISSIONS
-from ring_core.supabase_persistence import SupabasePersistence
+from ring_core.neon_persistence import NeonPersistence
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("RING_DATA_DIR", str(BASE_DIR))).resolve()
@@ -39,7 +39,7 @@ REQUIRE_ACTIVE_AUTHOR = os.environ.get("RING_REQUIRE_ACTIVE_AUTHOR", "1").strip(
     "yes",
 )
 
-PERSISTENCE = SupabasePersistence.from_env()
+PERSISTENCE = NeonPersistence.from_env()
 STORE = RingStore(
     base_dir=DATA_DIR,
     max_upload_bytes=MAX_UPLOAD_BYTES,
