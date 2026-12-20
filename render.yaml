@@ -25,7 +25,5 @@ services:
         sync: false
       - key: RING_FOUNDER_PARTICIPANT_ID
         sync: false
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
+      - key: DATABASE_URL
         sync: false
