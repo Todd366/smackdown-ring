@@ -3,7 +3,7 @@ services:
     name: smackdown-ring-api
     runtime: python
     plan: free
-    buildCommand: python -m compileall -q .
+    buildCommand: pip install -r requirements.txt && python -m compileall -q .
     startCommand: python app.py
     healthCheckPath: /health
     envVars:
