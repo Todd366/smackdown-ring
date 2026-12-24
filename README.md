@@ -1,5 +1,7 @@
 # Smackdown Ring
 
+Status: [DEVELOPED] — code exists; not yet tested end-to-end.
+
 Smackdown Ring is a local-first collaboration hub for coordinating multiple AI systems through a shared room, durable memory, project workspaces, artifacts, and explicit relay packets. It uses Python's standard library and does not require API keys or third-party runtime packages.
 
 ## Requirements
